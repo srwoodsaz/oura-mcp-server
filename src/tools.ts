@@ -204,4 +204,117 @@ export function registerTools(server: McpServer): void {
       }
     }
   );
+
+  // --- Daily health check-in logging ---
+  // Appends one row to the "Steve Health Daily Log" Google Sheet via a bound
+  // Apps Script web app. Column order is fixed here so it always matches the
+  // sheet header, regardless of the order fields are supplied in.
+  const LOG_COLUMNS = [
+    "date",
+    "sleep_duration_h",
+    "sleep_quality",
+    "sleep_score",
+    "readiness_score",
+    "resting_hr",
+    "hrv",
+    "body_temp_deviation",
+    "respiratory_rate",
+    "spo2",
+    "exercise",
+    "active_calories",
+    "step_count",
+    "hr_recovery",
+    "prednisone_mg",
+    "morning_stiffness",
+    "min_until_normal",
+    "brain_clarity",
+    "head_pressure",
+    "right_ear_pressure",
+    "hand_symptoms",
+    "back_pain",
+    "psoriasis",
+    "flexibility",
+    "energy",
+    "allergy_severity",
+    "ear_drainage",
+    "supplements_changed",
+    "anything_unusual",
+    "overall_vs_yesterday",
+    "notes",
+  ] as const;
+
+  const logInput: Record<string, z.ZodOptional<z.ZodString>> = {};
+  for (const col of LOG_COLUMNS) {
+    logInput[col] = z.string().optional().describe(`Value for the '${col}' column (blank if unknown).`);
+  }
+
+  server.registerTool(
+    "log_health_checkin",
+    {
+      title: "Log Daily Health Check-in to Sheet",
+      description:
+        "Append ONE row to the 'Steve Health Daily Log' Google Sheet. Pass any of the 31 named fields (date plus the 30 check-in metrics); omitted fields are written blank. Column order is enforced server-side to match the sheet header. Call this once, at the end of the daily check-in, after the user has answered the manual questions. Requires HEALTH_LOG_URL + HEALTH_LOG_SECRET to be configured.",
+      inputSchema: logInput,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (args: Record<string, string | undefined>) => {
+      try {
+        const url = process.env.HEALTH_LOG_URL;
+        const secret = process.env.HEALTH_LOG_SECRET;
+        if (!url || !secret) {
+          throw new Error(
+            "Logging is not configured. Set HEALTH_LOG_URL (the Apps Script /exec URL) and HEALTH_LOG_SECRET on the server."
+          );
+        }
+        const row = LOG_COLUMNS.map((col) => {
+          const v = args[col];
+          return v === undefined || v === null ? "" : String(v);
+        });
+
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ secret, row }),
+          redirect: "follow",
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          throw new Error(`Sheet logging failed (HTTP ${res.status}): ${text}`);
+        }
+        try {
+          const j = JSON.parse(text);
+          if (j && j.ok === false) {
+            throw new Error(`Sheet rejected the row: ${j.error ?? "unknown error"}`);
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && parseErr.message.startsWith("Sheet rejected")) {
+            throw parseErr;
+          }
+          // Non-JSON 200 from Apps Script is tolerated as success.
+        }
+
+        const output = {
+          ok: true,
+          logged_date: args.date ?? "",
+          columns_written: row.length,
+        };
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: `Logged check-in row for ${args.date || "(no date provided)"} to the sheet.`,
+            },
+          ],
+          structuredContent: output as Record<string, unknown>,
+        };
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
 }

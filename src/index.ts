@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express, { type Request, type Response } from "express";
+import { checkAuthConfig } from "./oura.js";
 import { registerTools } from "./tools.js";
 
 function buildServer(): McpServer {
@@ -48,6 +49,10 @@ async function handleMcp(req: Request, res: Response): Promise<void> {
 }
 
 function main(): void {
+  // Surfaces an unwritable token store at boot rather than on the restart weeks
+  // later that would otherwise be the first sign of trouble.
+  checkAuthConfig();
+
   const app = express();
   app.use(express.json({ limit: "4mb" }));
 

@@ -43,11 +43,53 @@ Approve in the browser window that opens. The terminal prints `OURA_REFRESH_TOKE
 Generate a long random string (e.g. `openssl rand -hex 24`). This protects your endpoint and becomes part of the URL.
 
 ### 4. Deploy (always-on cloud)
-Push this folder to a GitHub repo, then use any host. Set these environment variables on the host: `MCP_SECRET`, `OURA_CLIENT_ID`, `OURA_CLIENT_SECRET`, `OURA_REFRESH_TOKEN`.
 
-- **Railway** (no cold starts): New Project → Deploy from repo → add the env vars. Done.
-- **Render**: New → Web Service → connect repo (a `render.yaml` is included) → add env vars.
-- **Docker** (any host / Fly.io): a `Dockerfile` is included.
+> **The host needs a persistent disk.** Oura invalidates each refresh token the moment it is
+> used and issues a replacement, so the server writes the rotated token back to a file. If that
+> file lives on an ephemeral filesystem it is wiped on every restart, and the next boot
+> authenticates with a token Oura has already killed. See [Token persistence](#token-persistence).
+
+Push this folder to a GitHub repo, then use a host that offers a persistent volume. Set these
+environment variables on the host:
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `MCP_SECRET` | yes | Long random string protecting the endpoint; becomes part of the connector URL |
+| `OURA_CLIENT_ID` | yes | From your Oura OAuth application |
+| `OURA_CLIENT_SECRET` | yes | From your Oura OAuth application |
+| `OURA_REFRESH_TOKEN` | yes | Seed token from `get-token.mjs`; used only until the store has one |
+| `OURA_TOKEN_STORE` | no | Where the rotated token is kept. Defaults to `/data/oura-refresh-token` |
+
+**Railway** (recommended, no cold starts). A `railway.json` is included:
+
+1. New Project → Deploy from GitHub repo.
+2. Add a volume mounted at `/data`, which is where `OURA_TOKEN_STORE` defaults to.
+   Volumes cannot be declared in `railway.json`, so do this in the dashboard
+   (Service → Settings → Volumes) or with the CLI:
+   ```bash
+   railway volume add --service oura-mcp-server --mount-path /data
+   ```
+3. Add the environment variables from the table above.
+
+**Other hosts**: a `Dockerfile` is included for Fly.io and similar. Mount a volume at `/data`, or
+point `OURA_TOKEN_STORE` at wherever your persistent disk is mounted.
+
+**Render**: the included `render.yaml` targets Render's `starter` plan. Do not use Render's free
+tier, whose filesystem is wiped on the very restarts this needs to survive. On a paid instance,
+attach a disk and set `OURA_TOKEN_STORE` to a path on it.
+
+#### Token persistence
+On first boot the store is empty, so the server authenticates with `OURA_REFRESH_TOKEN` and
+immediately writes the rotated replacement to `OURA_TOKEN_STORE`. Every later boot reads that
+file, so the original env value is expected to be dead and that is fine. Writes go to a temp file
+and are renamed into place, so a crash mid-write cannot truncate the token.
+
+If the store is unwritable the server logs a loud warning at boot and keeps running on its current
+access token, which will work until the next restart. Fix the volume rather than ignoring it.
+
+To recover from a lost or corrupted store: re-run `node get-token.mjs`, set the new
+`OURA_REFRESH_TOKEN` on the service, and restart. A stored token that Oura rejects is
+automatically retried against the env var, so this path works without clearing the file by hand.
 
 Your connector URL is:
 ```
@@ -84,5 +126,6 @@ MCP_SECRET=test OURA_USE_SANDBOX=true OURA_CLIENT_ID=x OURA_CLIENT_SECRET=x OURA
 
 ## Notes
 - Read-only: the server never writes to your Oura account.
-- If pulls start failing with a 401, your refresh token was likely revoked — re-run `get-token.mjs` and update `OURA_REFRESH_TOKEN`.
+- If pulls start failing with a 401, your refresh token was likely revoked. Re-run `get-token.mjs` and update `OURA_REFRESH_TOKEN`.
+- If the logs say `Oura refresh token REJECTED`, the rotated token was not persisted. Check that the volume is mounted at `OURA_TOKEN_STORE` before reaching for a new token.
 - Keep `MCP_SECRET` private; anyone with the full URL can read your data.
